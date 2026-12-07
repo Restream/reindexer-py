@@ -11,7 +11,7 @@ import pytest
 from hamcrest import *
 
 from pyreindexer.exceptions import ApiError, QueryError
-from pyreindexer.expressions import Field, FlatArrayLen, Now, SubQuery, TimeUnit, Values
+from pyreindexer.expressions import ArithmeticExpression, Field, FlatArrayLen, Now, SubQuery, TimeUnit, Values
 from pyreindexer.index_search_params import IndexSearchParamBruteForce, IndexSearchParamHnsw, IndexSearchParamIvf
 from pyreindexer.point import Point
 from pyreindexer.query import CondType, LogLevel, StrictMode
@@ -674,6 +674,101 @@ class TestQuerySelectWhereExpressions:
                             must_execute())
         # Then ("Check that selected item is in result")
         assert_that(query_result, equal_to(items[:-1]))
+
+
+class TestQuerySelectArithmeticExpressions:
+    @pytest.fixture
+    def arithmetic_items(self, db, namespace, index):
+        items = [
+            {"id": 0, "price": 10, "discount": 2, "quantity": 1, "arr": [], "not": 0},
+            {"id": 1, "price": 20, "discount": 5, "quantity": 2, "arr": [1], "not": 1},
+            {"id": 2, "price": 30, "discount": 6, "quantity": 3, "arr": [1, 2], "not": 2},
+            {"id": 3, "price": 40, "discount": 10, "quantity": 4, "arr": [1, 2, 3], "not": 3},
+        ]
+        create_items(db, namespace, items)
+        return items
+
+    @pytest.mark.parametrize("left, condition, right, expected_ids", [
+        (ArithmeticExpression("price * 2"), CondType.CondGt, Values(50), [2, 3]),
+        (ArithmeticExpression("(price - discount) / 2"), CondType.CondGe, Values(10), [2, 3]),
+        (ArithmeticExpression("price / quantity"), CondType.CondEq, Values(10), [0, 1, 2, 3]),
+        (ArithmeticExpression("-(price - discount)"), CondType.CondLt, Values(-10), [1, 2, 3]),
+        (ArithmeticExpression("price * quantity + 0.5"), CondType.CondEq, Values(40.5), [1]),
+        (ArithmeticExpression("2 + 3 * 4"), CondType.CondEq, Values(14), [0, 1, 2, 3]),
+        (ArithmeticExpression("(2 + 3) * 4"), CondType.CondEq, Values(20), [0, 1, 2, 3]),
+        (ArithmeticExpression("price - discount"), CondType.CondLt, Field("price"), [0, 1, 2, 3]),
+        (Field("price"), CondType.CondEq, ArithmeticExpression("discount * 4"), [1, 3]),
+        (ArithmeticExpression("price - discount"), CondType.CondEq,
+         ArithmeticExpression("quantity * 8"), [0, 2]),
+        (Values(25), CondType.CondLt, ArithmeticExpression("price + 1"), [2, 3]),
+        (ArithmeticExpression("price / 10"), CondType.CondSet, Values([1, 3]), [0, 2]),
+        (ArithmeticExpression("price / 10"), CondType.CondRange, Values([2, 3]), [1, 2]),
+        (ArithmeticExpression("price / 10"), CondType.CondAllSet, Values(2), [1]),
+        (ArithmeticExpression("flat_array_len(arr) + 1"), CondType.CondEq, Field("quantity"), [0, 1, 2, 3]),
+        (ArithmeticExpression('"not" + 1'), CondType.CondEq, Values(3), [2]),
+    ])
+    def test_arithmetic_operands(self, db, namespace, arithmetic_items, left, condition, right, expected_ids):
+        query = db.query.new(namespace).where_expressions(left, condition, right).sort("id")
+        assert_that(list(query.must_execute()), equal_to([arithmetic_items[i] for i in expected_ids]))
+
+    @pytest.mark.parametrize("subquery_on_left", [False, True])
+    def test_arithmetic_subquery(self, db, namespace, arithmetic_items, subquery_on_left):
+        sub_query = db.query.new(namespace).select_fields("price").where("id", CondType.CondEq, 2)
+        left, right = ArithmeticExpression("price + 10"), SubQuery(sub_query)
+        if subquery_on_left:
+            left, right = right, left
+        query = db.query.new(namespace).where_expressions(left, CondType.CondEq, right).sort("id")
+        assert_that(list(query.must_execute()), equal_to([arithmetic_items[1]]))
+
+    def test_arithmetic_in_subquery(self, db, namespace, arithmetic_items):
+        sub_query = (db.query.new(namespace).select_fields("id")
+                     .where_expressions(ArithmeticExpression("price - discount"), CondType.CondGt, Values(20)))
+        query = db.query.new(namespace).where_expressions(Field("id"), CondType.CondSet, SubQuery(sub_query)).sort("id")
+        assert_that(list(query.must_execute()), equal_to(arithmetic_items[2:]))
+
+    def test_arithmetic_logical_operations(self, db, namespace, arithmetic_items):
+        query = (db.query.new(namespace)
+                 .open_bracket()
+                 .where_expressions(ArithmeticExpression("price * 2"), CondType.CondGt, Values(50))
+                 .op_not().where_expressions(ArithmeticExpression("discount + 1"), CondType.CondEq, Values(11))
+                 .close_bracket()
+                 .op_or().where_expressions(ArithmeticExpression("price + 1"), CondType.CondEq, Values(11))
+                 .where("quantity", CondType.CondGt, 0).sort("id"))
+        assert_that(list(query.must_execute()), equal_to([arithmetic_items[0], arithmetic_items[2]]))
+
+    @pytest.mark.parametrize("unit, scale", [
+        (TimeUnit.SEC, 1), (TimeUnit.MSEC, 1000), (TimeUnit.USEC, 1000000), (TimeUnit.NSEC, 1000000000),
+    ])
+    def test_arithmetic_now(self, db, namespace, index, unit, scale):
+        timestamp = int(time.time()) * scale
+        items = [{"id": 0, "timestamp": timestamp - 3600 * scale},
+                 {"id": 1, "timestamp": timestamp + 3600 * scale}]
+        create_items(db, namespace, items)
+        query = db.query.new(namespace).where_expressions(
+            ArithmeticExpression(f"now({unit}) - timestamp"), CondType.CondGt, Values(0)
+        )
+        assert_that(list(query.must_execute()), equal_to([items[0]]))
+
+    @pytest.mark.parametrize("expression", ["", "price +", "(price * 2", "serial() + 1"])
+    def test_invalid_arithmetic(self, db, namespace, arithmetic_items, expression):
+        query = db.query.new(namespace).where_expressions(
+            ArithmeticExpression(expression), CondType.CondEq, Values(1)
+        )
+        with pytest.raises(ApiError):
+            query.must_execute()
+
+    @pytest.mark.parametrize("condition, values", [
+        (CondType.CondLike, Values("1%")), (CondType.CondAny, Values([])), (CondType.CondEmpty, Values([])),
+    ])
+    def test_unsupported_arithmetic_condition(self, db, namespace, arithmetic_items, condition, values):
+        query = db.query.new(namespace).where_expressions(ArithmeticExpression("price + 1"), condition, values)
+        with pytest.raises(ApiError, match="not supported"):
+            query.must_execute()
+
+    @pytest.mark.parametrize("expression", [None, 1, 1.5, [], {}, Field("price")])
+    def test_arithmetic_requires_string(self, expression):
+        with pytest.raises(TypeError, match="Arithmetic expression must be a string"):
+            ArithmeticExpression(expression)
 
 
 class TestQuerySelectSort:

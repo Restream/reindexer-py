@@ -394,9 +394,32 @@ class Query(RaiserQuery):
         """Adds a where condition with expressions to the DB query
 
         #### Arguments:
-            left (Expression): Left expression (Field, FlatArrayLen, SubQuery)
+            left (Expression): Left operand (Field, Values, ArithmeticExpression, FlatArrayLen, Now, SubQuery)
             condition (:enum:`CondType`): Type of condition
-            right (Expression): Right expression (Field, Values, Now, SubQuery)
+            right (Expression): Right operand (Field, Values, ArithmeticExpression, FlatArrayLen, Now, SubQuery)
+
+        ArithmeticExpression accepts an arithmetic expression as a string on either
+        side of the condition. It can be compared with a field, values, another
+        arithmetic expression or a subquery. Supported conditions for arithmetic
+        comparisons are CondEq, CondLt, CondLe, CondGt, CondGe, CondSet, CondAllSet
+        and CondRange. The engine validates operand combinations and syntax when
+        the query is executed.
+
+        #### Examples:
+            ```python
+            from pyreindexer.expressions import ArithmeticExpression, Field, Values
+
+            query = db.new_query("items").where_expressions(
+                ArithmeticExpression("price * quantity"), CondType.CondGt, Values(100)
+            )
+            query = db.new_query("items").where_expressions(
+                Field("price"), CondType.CondLt, ArithmeticExpression("budget / quantity")
+            )
+            query = db.new_query("items").where_expressions(
+                ArithmeticExpression("price - discount"), CondType.CondLe,
+                ArithmeticExpression("budget / quantity")
+            )
+            ```
 
         #### Returns:
             (:obj:`Query`): Query object for further customizations
