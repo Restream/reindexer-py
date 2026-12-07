@@ -11,7 +11,9 @@ import pytest
 from hamcrest import *
 
 from pyreindexer.exceptions import ApiError, QueryError
-from pyreindexer.expressions import ArithmeticExpression, Field, FlatArrayLen, Now, SubQuery, TimeUnit, Values
+from pyreindexer.expressions import (
+    ArithmeticExpression, Field, FlatArrayLen, Now, SubQuery, TimeUnit, Values, quote_sql_field_name,
+)
 from pyreindexer.index_search_params import IndexSearchParamBruteForce, IndexSearchParamHnsw, IndexSearchParamIvf
 from pyreindexer.point import Point
 from pyreindexer.query import CondType, LogLevel, StrictMode
@@ -769,6 +771,64 @@ class TestQuerySelectArithmeticExpressions:
     def test_arithmetic_requires_string(self, expression):
         with pytest.raises(TypeError, match="Arithmetic expression must be a string"):
             ArithmeticExpression(expression)
+
+    def test_arithmetic_update_and_delete(self, db, namespace, arithmetic_items):
+        db.query.new(namespace).where_expressions(
+            ArithmeticExpression("price * 2"), CondType.CondEq, Values(60)
+        ).expression("price", "price + 1").update()
+        updated = {**arithmetic_items[2], "price": 31}
+        assert_that(list(db.query.new(namespace).where("price", CondType.CondEq, 31).must_execute()),
+                    equal_to([updated]))
+        assert_that(db.query.new(namespace).where_expressions(
+            ArithmeticExpression("id + 1"), CondType.CondGe, Values(4)
+        ).delete(), equal_to(1))
+        assert_that(list(db.query.new(namespace).sort("id").must_execute()),
+                    equal_to([arithmetic_items[0], arithmetic_items[1], updated]))
+
+    def test_now_and_flat_array_len_beside_arithmetic(self, db, namespace, arithmetic_items):
+        assert_that(list(db.query.new(namespace).where_expressions(
+            Now(), CondType.CondGt, Field("price")).sort("id").must_execute()),
+            equal_to(arithmetic_items))
+        assert_that(list(db.query.new(namespace).where_expressions(
+            ArithmeticExpression("price * 2"), CondType.CondLt, Now()).sort("id").must_execute()),
+            equal_to(arithmetic_items))
+        assert_that(list(db.query.new(namespace).where_expressions(
+            Now(TimeUnit.MSEC), CondType.CondGt, ArithmeticExpression("price * 2")).sort("id").must_execute()),
+            equal_to(arithmetic_items))
+        assert_that(list(db.query.new(namespace).where_expressions(
+            FlatArrayLen("arr"), CondType.CondEq, ArithmeticExpression("id")).sort("id").must_execute()),
+            equal_to(arithmetic_items))
+        assert_that(list(db.query.new(namespace).where_expressions(
+            ArithmeticExpression("id"), CondType.CondEq, FlatArrayLen("not")).sort("id").must_execute()),
+            equal_to([arithmetic_items[1]]))
+
+    @pytest.mark.parametrize("field, expected", [
+        ("id", "flat_array_len(id)"),
+        ("nested.field", "flat_array_len(nested.field)"),
+        ("arr[*]", "flat_array_len(arr[*])"),
+        ("arr[0]", "flat_array_len(arr[0])"),
+        ("#pk", "flat_array_len(#pk)"),
+        ("@x", "flat_array_len(@x)"),
+        ("now", "flat_array_len(now)"),
+        ("true", 'flat_array_len("true")'),
+        ("False", 'flat_array_len("False")'),
+        ("NULL", 'flat_array_len("NULL")'),
+        ("not", 'flat_array_len("not")'),
+        ("Select", 'flat_array_len("Select")'),
+        ("equal_position", 'flat_array_len("equal_position")'),
+        ("123", 'flat_array_len("123")'),
+        ("a+b", 'flat_array_len("a+b")'),
+        ("a.*", 'flat_array_len("a.*")'),
+        ('a"b', 'flat_array_len("a\\"b")'),
+        ("цена", 'flat_array_len("цена")'),
+    ])
+    def test_flat_array_len_arithmetic_quoting(self, field, expected):
+        assert_that(FlatArrayLen(field).arithmetic_text(), equal_to(expected))
+        assert_that(quote_sql_field_name(field), equal_to(expected[len("flat_array_len("):-1]))
+
+    def test_now_arithmetic_text(self):
+        assert_that(Now().arithmetic_text(), equal_to("now(sec)"))
+        assert_that(Now(TimeUnit.MSEC).arithmetic_text(), equal_to("now(msec)"))
 
 
 class TestQuerySelectSort:

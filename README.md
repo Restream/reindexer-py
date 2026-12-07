@@ -33,6 +33,11 @@
     * [get\_explain\_results](#pyreindexer.query_results.QueryResults.get_explain_results)
 * [pyreindexer.expressions](#pyreindexer.expressions)
   * [ArithmeticExpression](#pyreindexer.expressions.ArithmeticExpression)
+  * [quote\_sql\_field\_name](#pyreindexer.expressions.quote_sql_field_name)
+  * [FlatArrayLen](#pyreindexer.expressions.FlatArrayLen)
+    * [arithmetic\_text](#pyreindexer.expressions.FlatArrayLen.arithmetic_text)
+  * [Now](#pyreindexer.expressions.Now)
+    * [arithmetic\_text](#pyreindexer.expressions.Now.arithmetic_text)
 * [pyreindexer.transaction](#pyreindexer.transaction)
   * [Transaction](#pyreindexer.transaction.Transaction)
     * [insert](#pyreindexer.transaction.Transaction.insert)
@@ -785,12 +790,16 @@ class ArithmeticExpression(Expression)
 
 An arithmetic operand for either side of `Query.where_expressions()`.
 
-The expression is evaluated by Reindexer for each item. It can contain field
+The expression text is the same as in a SQL `WHERE` clause. It can contain field
 names, numbers, `+`, `-`, `*`, `/`, parentheses, `now()` and `flat_array_len()`.
-Use `Field` for a literal field name and `Values` for comparison values.
+The server parses it when the query is executed by `execute()`, `update()` or `delete()`.
+Use `Field` for a field name and `Values` for comparison values.
+A single function, such as `flat_array_len(tags)`, can be compared with a field
+or with values on the left. `Field("id"), CondEq, FlatArrayLen("arr")` is also
+valid. `FlatArrayLen` on the left of a field is not.
 
 #### Arguments:
-    expression (str): Arithmetic expression, for example `"(price - discount) * quantity"`.
+    expression (str): Arithmetic expression, for example `"price * 2"`.
 
 #### Example:
     ```python
@@ -798,13 +807,58 @@ Use `Field` for a literal field name and `Values` for comparison values.
     from pyreindexer.query import CondType
 
     query = db.new_query("items").where_expressions(
-        ArithmeticExpression("(price - discount) * quantity"),
-        CondType.CondGt, Values(100)
+        ArithmeticExpression("price * 2"), CondType.CondGt, Values(100)
     )
     ```
 
 #### Raises:
     TypeError: If expression is not a string.
+
+<a id="pyreindexer.expressions.quote_sql_field_name"></a>
+
+### quote\_sql\_field\_name
+
+```python
+def quote_sql_field_name(name: str) -> str
+```
+
+Quote a field name the way the server prints it inside an arithmetic expression.
+
+<a id="pyreindexer.expressions.FlatArrayLen"></a>
+
+## FlatArrayLen Objects
+
+```python
+class FlatArrayLen(Expression)
+```
+
+<a id="pyreindexer.expressions.FlatArrayLen.arithmetic_text"></a>
+
+### FlatArrayLen.arithmetic\_text
+
+```python
+def arithmetic_text() -> str
+```
+
+flat_array_len(field) text for an arithmetic WHERE operand.
+
+<a id="pyreindexer.expressions.Now"></a>
+
+## Now Objects
+
+```python
+class Now(Expression)
+```
+
+<a id="pyreindexer.expressions.Now.arithmetic_text"></a>
+
+### Now.arithmetic\_text
+
+```python
+def arithmetic_text() -> str
+```
+
+now(unit) text for an arithmetic WHERE operand.
 
 <a id="pyreindexer.transaction"></a>
 
@@ -1210,26 +1264,42 @@ Adds a where condition with expressions to the DB query
     condition (:enum:`CondType`): Type of condition
     right (Expression): Right operand (Field, Values, ArithmeticExpression, FlatArrayLen, Now, SubQuery)
 
-ArithmeticExpression accepts an arithmetic expression as a string on either
-side of the condition. It can be compared with a field, values, another
-arithmetic expression or a subquery. Supported conditions for arithmetic
-comparisons are CondEq, CondLt, CondLe, CondGt, CondGe, CondSet, CondAllSet
-and CondRange. The engine validates operand combinations and syntax when
-the query is executed.
+`ArithmeticExpression` holds the same text as an arithmetic expression in a SQL
+`WHERE` clause. The server parses it, so a syntax error is returned by
+`execute()`, `update()` or `delete()`, not while the query is built.
+
+An arithmetic expression can stand on the left, on the right, or on both sides.
+It can be compared with a field, values, another arithmetic expression or a subquery.
+`Now` can stand on either side of a field or an arithmetic expression. On the
+left of a field, and beside an arithmetic expression, it is sent as arithmetic
+text such as `now(sec)`. `FlatArrayLen` can stand on either side of an arithmetic
+expression and is then sent as arithmetic text; a field name that is not a plain
+identifier is double-quoted. `Field("id"), CondEq, FlatArrayLen("arr")` is valid.
+The reverse is not: `FlatArrayLen` on the left of a field. Use
+`ArithmeticExpression("flat_array_len(tags)")` on that side, and also when the
+length stands to the right of values.
+Combine functions inside the arithmetic string, for example
+`now(sec) - flat_array_len(arr) * 10`.
+
+Supported conditions are `CondEq`, `CondLt`, `CondLe`, `CondGt`, `CondGe`,
+`CondSet`, `CondAllSet` and `CondRange`. `CondRange` needs exactly two values
+on the right. `CondLike`, `CondAny`, `CondEmpty` and `CondDWithin` are not
+supported. Fields in the expression must be numeric and not arrays.
 
 #### Examples:
     ```python
     from pyreindexer.expressions import ArithmeticExpression, Field, Values
+    from pyreindexer.query import CondType
 
     query = db.new_query("items").where_expressions(
-        ArithmeticExpression("price * quantity"), CondType.CondGt, Values(100)
+        ArithmeticExpression("price * 2"), CondType.CondGt, Values(100)
     )
     query = db.new_query("items").where_expressions(
-        Field("price"), CondType.CondLt, ArithmeticExpression("budget / quantity")
+        Field("year"), CondType.CondGt, ArithmeticExpression("price + 1990")
     )
     query = db.new_query("items").where_expressions(
-        ArithmeticExpression("price - discount"), CondType.CondLe,
-        ArithmeticExpression("budget / quantity")
+        ArithmeticExpression("(price - discount) / 2"), CondType.CondGe,
+        ArithmeticExpression("year - 1990")
     )
     ```
 

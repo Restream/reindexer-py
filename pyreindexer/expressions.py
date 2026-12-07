@@ -35,12 +35,16 @@ class Expression:
 class ArithmeticExpression(Expression):
     """An arithmetic operand for either side of `Query.where_expressions()`.
 
-    The expression is evaluated by Reindexer for each item. It can contain field
+    The expression text is the same as in a SQL `WHERE` clause. It can contain field
     names, numbers, `+`, `-`, `*`, `/`, parentheses, `now()` and `flat_array_len()`.
-    Use `Field` for a literal field name and `Values` for comparison values.
+    The server parses it when the query is executed by `execute()`, `update()` or `delete()`.
+    Use `Field` for a field name and `Values` for comparison values.
+    A single function, such as `flat_array_len(tags)`, can be compared with a field
+    or with values on the left. `Field("id"), CondEq, FlatArrayLen("arr")` is also
+    valid. `FlatArrayLen` on the left of a field is not.
 
     #### Arguments:
-        expression (str): Arithmetic expression, for example `"(price - discount) * quantity"`.
+        expression (str): Arithmetic expression, for example `"price * 2"`.
 
     #### Example:
         ```python
@@ -48,8 +52,7 @@ class ArithmeticExpression(Expression):
         from pyreindexer.query import CondType
 
         query = db.new_query("items").where_expressions(
-            ArithmeticExpression("(price - discount) * quantity"),
-            CondType.CondGt, Values(100)
+            ArithmeticExpression("price * 2"), CondType.CondGt, Values(100)
         )
         ```
 
@@ -90,9 +93,71 @@ class SubQuery(Expression):
         return ExpressionType.SubQuery, [self.query.query_wrapper_ptr]
 
 
+def quote_sql_field_name(name: str) -> str:
+    """Quote a field name the way the server prints it inside an arithmetic expression."""
+    if not _sql_field_needs_quotes(name):
+        return name
+    return '"' + "".join(_sql_escape_field_char(char) for char in name) + '"'
+
+
+def _sql_field_needs_quotes(name: str) -> bool:
+    return name.lower() in {"true", "false", "null", "not", "select", "equal_position"} or not _is_unquoted_sql_name(name)
+
+
+def _is_unquoted_sql_name(name: str) -> bool:
+    if not name:
+        return False
+    open_brackets = 0
+    previous = ""
+    for index, char in enumerate(name):
+        allowed = _is_sql_name_start(char) if index == 0 else _is_sql_name_char(char, previous, open_brackets)
+        if not allowed:
+            return False
+        if char == "[":
+            open_brackets += 1
+        elif char == "]":
+            open_brackets -= 1
+        previous = char
+    return True
+
+
+def _is_sql_name_start(char: str) -> bool:
+    return char.isascii() and (char.isalpha() or char in "_#@")
+
+
+def _is_sql_name_char(char: str, previous: str, open_brackets: int):
+    if char == "[":
+        return True
+    if char == "]":
+        return True if open_brackets > 0 else None
+    if char == "*":
+        return previous == "["
+    return char.isascii() and (char.isalnum() or char in "_#@.")
+
+
+def _sql_escape_field_char(char: str) -> str:
+    return {
+        "\0": "\\0",
+        "\a": "\\a",
+        "\b": "\\b",
+        "\t": "\\t",
+        "\n": "\\n",
+        "\v": "\\v",
+        "\f": "\\f",
+        "\r": "\\r",
+        "\x1b": "\\e",
+        "\\": "\\\\",
+        '"': '\\"',
+    }.get(char, char)
+
+
 class FlatArrayLen(Expression):
     def __init__(self, field: str):
         self.field = field
+
+    def arithmetic_text(self) -> str:
+        """flat_array_len(field) text for an arithmetic WHERE operand."""
+        return f"flat_array_len({quote_sql_field_name(self.field)})"
 
     def _serialize(self) -> Tuple[int, list]:
         return ExpressionType.Expression, [[self.field], [], FunctionType.FlatArrayLen]
@@ -101,6 +166,10 @@ class FlatArrayLen(Expression):
 class Now(Expression):
     def __init__(self, time_unit: TimeUnit = TimeUnit.SEC):
         self.time_unit = time_unit.value
+
+    def arithmetic_text(self) -> str:
+        """now(unit) text for an arithmetic WHERE operand."""
+        return f"now({self.time_unit})"
 
     def _serialize(self) -> Tuple[int, list]:
         return ExpressionType.Expression, [[], [self.time_unit], FunctionType.Now]
