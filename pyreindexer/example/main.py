@@ -4,6 +4,7 @@ from typing import Final, List
 
 from pyreindexer import RxConnector
 from pyreindexer.exceptions import ApiError
+from pyreindexer.expressions import ArithmeticExpression, Values
 from pyreindexer.index_definition import IndexDefinition
 from pyreindexer.index_search_params import IndexSearchParamHnsw
 from pyreindexer.query import CondType
@@ -129,6 +130,16 @@ def query_example(db, namespace):
                       .execute(timedelta(milliseconds=1000)))
     print(f'Query results count (limited): {selected_items.count()}')
     for item in selected_items:
+        print(f'item: {item}')
+
+    # query items using an arithmetic expression in WHERE
+    arithmetic_items = (db.new_query(namespace)
+                        .where_expressions(ArithmeticExpression("id * 2 + 1"),
+                                           CondType.CondGt, Values(10))
+                        .sort('id')
+                        .must_execute())
+    print(f'Query results count (arithmetic expression): {arithmetic_items.count()}')
+    for item in arithmetic_items:
         print(f'item: {item}')
 
     # delete some items

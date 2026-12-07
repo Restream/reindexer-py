@@ -8,11 +8,24 @@ from uuid import UUID
 
 from pyreindexer.constants import ScalarType
 from pyreindexer.exceptions import QueryError
-from pyreindexer.expressions import Expression
+from pyreindexer.expressions import ArithmeticExpression, Expression, Field, FlatArrayLen, Now
 from pyreindexer.index_search_params import IndexSearchParamBruteForce, IndexSearchParamHnsw, IndexSearchParamIvf
 from pyreindexer.point import Point
 from pyreindexer.query_results import QueryResults
 from pyreindexer.raiser_mixin import RaiserQuery
+
+
+def _adapt_where_operand(operand: Expression, other: Expression, left_side: bool) -> Expression:
+    """Send now() and flat_array_len() as arithmetic text where the function operand is rejected.
+
+    Matches the Java connector: now() on the left of a field, and now() or flat_array_len()
+    beside an arithmetic expression, are serialized as ExpressionTypeArithmetic.
+    """
+    if left_side and isinstance(operand, Now) and isinstance(other, Field):
+        return ArithmeticExpression(operand.arithmetic_text())
+    if isinstance(other, ArithmeticExpression) and isinstance(operand, (Now, FlatArrayLen)):
+        return ArithmeticExpression(operand.arithmetic_text())
+    return operand
 
 
 class ExtendedEnum(Enum):
@@ -394,9 +407,48 @@ class Query(RaiserQuery):
         """Adds a where condition with expressions to the DB query
 
         #### Arguments:
-            left (Expression): Left expression (Field, FlatArrayLen, SubQuery)
+            left (Expression): Left operand (Field, Values, ArithmeticExpression, FlatArrayLen, Now, SubQuery)
             condition (:enum:`CondType`): Type of condition
-            right (Expression): Right expression (Field, Values, Now, SubQuery)
+            right (Expression): Right operand (Field, Values, ArithmeticExpression, FlatArrayLen, Now, SubQuery)
+
+        `ArithmeticExpression` holds the same text as an arithmetic expression in a SQL
+        `WHERE` clause. The server parses it, so a syntax error is returned by
+        `execute()`, `update()` or `delete()`, not while the query is built.
+
+        An arithmetic expression can stand on the left, on the right, or on both sides.
+        It can be compared with a field, values, another arithmetic expression or a subquery.
+        `Now` can stand on either side of a field or an arithmetic expression. On the
+        left of a field, and beside an arithmetic expression, it is sent as arithmetic
+        text such as `now(sec)`. `FlatArrayLen` can stand on either side of an arithmetic
+        expression and is then sent as arithmetic text; a field name that is not a plain
+        identifier is double-quoted. `Field("id"), CondEq, FlatArrayLen("arr")` is valid.
+        The reverse is not: `FlatArrayLen` on the left of a field. Use
+        `ArithmeticExpression("flat_array_len(tags)")` on that side, and also when the
+        length stands to the right of values.
+        Combine functions inside the arithmetic string, for example
+        `now(sec) - flat_array_len(arr) * 10`.
+
+        Supported conditions are `CondEq`, `CondLt`, `CondLe`, `CondGt`, `CondGe`,
+        `CondSet`, `CondAllSet` and `CondRange`. `CondRange` needs exactly two values
+        on the right. `CondLike`, `CondAny`, `CondEmpty` and `CondDWithin` are not
+        supported. Fields in the expression must be numeric and not arrays.
+
+        #### Examples:
+            ```python
+            from pyreindexer.expressions import ArithmeticExpression, Field, Values
+            from pyreindexer.query import CondType
+
+            query = db.new_query("items").where_expressions(
+                ArithmeticExpression("price * 2"), CondType.CondGt, Values(100)
+            )
+            query = db.new_query("items").where_expressions(
+                Field("year"), CondType.CondGt, ArithmeticExpression("price + 1990")
+            )
+            query = db.new_query("items").where_expressions(
+                ArithmeticExpression("(price - discount) / 2"), CondType.CondGe,
+                ArithmeticExpression("year - 1990")
+            )
+            ```
 
         #### Returns:
             (:obj:`Query`): Query object for further customizations
@@ -407,6 +459,9 @@ class Query(RaiserQuery):
         if not isinstance(right, Expression):
             raise TypeError(f"Right expression must have 'Expression' type, got {type(right)}")
 
+        original_left, original_right = left, right
+        left = _adapt_where_operand(original_left, original_right, True)
+        right = _adapt_where_operand(original_right, original_left, False)
         left_data = left._serialize()
         right_data = right._serialize()
         self.api.where_expressions(self.query_wrapper_ptr, left_data, condition.value, right_data)
