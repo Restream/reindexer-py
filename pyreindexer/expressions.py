@@ -9,6 +9,7 @@ class ExpressionType(IntEnum):
     Values = 1
     Expression = 2
     SubQuery = 3
+    Arithmetic = 4
 
 
 class FunctionType(IntEnum):
@@ -29,6 +30,39 @@ class TimeUnit(str, Enum):
 class Expression:
     def _serialize(self) -> Tuple[int, list]:
         raise NotImplementedError
+
+
+class ArithmeticExpression(Expression):
+    """An arithmetic operand for either side of `Query.where_expressions()`.
+
+    SQL arithmetic text: field names, numbers, `+`, `-`, `*`, `/`, parentheses,
+    `now()` and `flat_array_len()`. The server parses it on `execute()`, `update()`
+    or `delete()`. Use `Field` for a plain field and `Values` for constants.
+
+    #### Arguments:
+        expression (str): Arithmetic expression, for example `"price * 2"`.
+
+    #### Example:
+        ```python
+        from pyreindexer.expressions import ArithmeticExpression, Values
+        from pyreindexer.query import CondType
+
+        query = db.new_query("items").where_expressions(
+            ArithmeticExpression("price * 2"), CondType.CondGt, Values(100)
+        )
+        ```
+
+    #### Raises:
+        TypeError: If expression is not a string.
+    """
+
+    def __init__(self, expression: str):
+        if not isinstance(expression, str):
+            raise TypeError(f"Arithmetic expression must be a string, got {type(expression)}")
+        self.expression = expression
+
+    def _serialize(self) -> Tuple[int, list]:
+        return ExpressionType.Arithmetic, [self.expression]
 
 
 class Field(Expression):

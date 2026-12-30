@@ -394,9 +394,35 @@ class Query(RaiserQuery):
         """Adds a where condition with expressions to the DB query
 
         #### Arguments:
-            left (Expression): Left expression (Field, FlatArrayLen, SubQuery)
+            left (Expression): Left operand (Field, Values, ArithmeticExpression, FlatArrayLen, Now, SubQuery)
             condition (:enum:`CondType`): Type of condition
-            right (Expression): Right expression (Field, Values, Now, SubQuery)
+            right (Expression): Right operand (Field, Values, ArithmeticExpression, FlatArrayLen, Now, SubQuery)
+
+        `ArithmeticExpression` is SQL arithmetic text. The server parses it on
+        `execute()`, `update()` or `delete()`. Combine `now()` and `flat_array_len()`
+        in one expression, for example `now(sec) - flat_array_len(arr) * 10`.
+
+        Supported conditions are `CondEq`, `CondLt`, `CondLe`, `CondGt`, `CondGe`,
+        `CondSet`, `CondAllSet` and `CondRange` (exactly two values on the right).
+        `CondLike`, `CondAny`, `CondEmpty` and `CondDWithin` are not supported.
+        Fields in the expression must be numeric and not arrays.
+
+        #### Examples:
+            ```python
+            from pyreindexer.expressions import ArithmeticExpression, Field, Values
+            from pyreindexer.query import CondType
+
+            query = db.new_query("items").where_expressions(
+                ArithmeticExpression("price * 2"), CondType.CondGt, Values(100)
+            )
+            query = db.new_query("items").where_expressions(
+                Field("year"), CondType.CondGt, ArithmeticExpression("price + 1990")
+            )
+            query = db.new_query("items").where_expressions(
+                ArithmeticExpression("(price - discount) / 2"), CondType.CondGe,
+                ArithmeticExpression("year - 1990")
+            )
+            ```
 
         #### Returns:
             (:obj:`Query`): Query object for further customizations

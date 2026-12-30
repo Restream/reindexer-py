@@ -154,6 +154,21 @@ void QueryWrapper::serializeExpression(PyObject* obj, reindexer::WrSerializer& s
 			ser.PutVString(subQuery.Slice());
 			break;
 		}
+		case ExpressionType::ExpressionTypeArithmetic: {
+			if (PyList_Size(payload) != 1) {
+				throw reindexer::Error(ErrorCode::errParseJson, "Arithmetic payload must be [expression]");
+			}
+			PyObject* expressionObj = PyList_GetItem(payload, 0);
+			if (!PyUnicode_Check(expressionObj)) {
+				throw reindexer::Error(ErrorCode::errParseJson, "Arithmetic expression must be string");
+			}
+			PyUnicodeUTF8 expression(expressionObj);
+			if (!expression) {
+				throw reindexer::Error(ErrorCode::errParseJson, "Failed to convert arithmetic expression to UTF-8");
+			}
+			ser.PutVString(expression);
+			break;
+		}
 		default:
 			throw reindexer::Error(ErrorCode::errParseJson, "Unknown ExpressionType: {}", int(exprType));
 	}
